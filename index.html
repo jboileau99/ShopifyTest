@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="shopify-api-key" content="af47d772840756ae7bfa7a4ed340061c" />
+  <script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script>
+  <script src="https://cdn.shopify.com/shopifycloud/polaris.js"></script>
+  <title>Ketch Consent Management</title>
+</head>
+<body>
+  <s-page id="app-page" heading="Ketch Consent Management">
+
+    <s-section id="loading-state">
+      <s-box padding="large-300">
+        <s-stack gap="base">
+          <s-spinner></s-spinner>
+          <s-text>Loading configuration…</s-text>
+        </s-stack>
+      </s-box>
+    </s-section>
+
+    <s-banner id="load-error-banner" tone="critical" style="display: none">
+      Failed to load configuration. Please reload the page.
+    </s-banner>
+
+    <s-banner id="success-banner" tone="success" style="display: none">
+      Configuration saved successfully.
+    </s-banner>
+
+    <s-banner id="save-error-banner" tone="critical" style="display: none">
+    </s-banner>
+
+    <s-section id="config-section" heading="Ketch Configuration" style="display: none">
+      <s-text>
+        Enter your Ketch organization and property codes. These are used to
+        load the Ketch consent management script on your storefront and in
+        checkout.
+      </s-text>
+
+      <s-text-field
+        id="org-code"
+        label="Organization Code"
+        name="organizationCode"
+        autocomplete="off"
+        details="Your Ketch organization code (e.g. mycompany)"
+      ></s-text-field>
+
+      <s-text-field
+        id="property-code"
+        label="Property Code"
+        name="propertyCode"
+        autocomplete="off"
+        details="Your Ketch property code (e.g. mysite)"
+      ></s-text-field>
+
+      <s-button id="save-btn" variant="primary">Save</s-button>
+    </s-section>
+
+  </s-page>
+
+  <script>
+    const API_VERSION = "2025-07";
+    const NAMESPACE = "$app:ketch";
+
+    const SHOP_METAFIELDS_QUERY = `
+      query ShopMetafields {
+        shop {
+          id
+          organizationCode: metafield(namespace: "${NAMESPACE}", key: "organization_code") {
+            value
+          }
+          propertyCode: metafield(namespace: "${NAMESPACE}", key: "property_code") {
+            value
+          }
+        }
+      }
+    `;
+
+    const METAFIELDS_SET_MUTATION = `
+      mutation MetafieldsSet($metafields: [MetafieldsSetInput!]!) {
+        metafieldsSet(metafields: $metafields) {
+          metafields {
+            key
+            namespace
+            value
+          }
+          userErrors {
+            field
+            message
+            code
+          }
+        }
+      }
+    `;
+
+    async function graphql(query, variables) {
+      const res = await fetch(
+        "shopify:admin/api/" + API_VERSION + "/graphql.json",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query, variables }),
+        }
+      );
+      return res.json();
+    }
+
+    function showElement(el) {
+      el.style.display = "";
+    }
+    function hideElement(el) {
+      el.style.display = "none";
+    }
+
+    const loadingState = document.getElementById("loading-state");
+    const configSection = document.getElementById("config-section");
+    const orgCodeField = document.getElementById("org-code");
+    const propertyCodeField = document.getElementById("property-code");
+    const saveBtn = document.getElementById("save-btn");
+    const successBanner = document.getElementById("success-banner");
+    const saveErrorBanner = document.getElementById("save-error-banner");
+    const loadErrorBanner = document.getElementById("load-error-banner");
+
+    let shopId = null;
+    let orgCodeValue = "";
+    let propertyCodeValue = "";
+
+    orgCodeField.addEventListener("input", (e) => {
+      orgCodeValue = e.currentTarget.value;
+    });
+    propertyCodeField.addEventListener("input", (e) => {
+      propertyCodeValue = e.currentTarget.value;
+    });
+
+    async function loadConfig() {
+      try {
+        const { data, errors } = await graphql(SHOP_METAFIELDS_QUERY);
+
+        if (errors) {
+          throw new Error(errors.map((e) => e.message).join(", "));
+        }
+
+        shopId = data.shop.id;
+        orgCodeValue = data.shop.organizationCode?.value ?? "";
+        propertyCodeValue = data.shop.propertyCode?.value ?? "";
+        orgCodeField.value = orgCodeValue;
+        propertyCodeField.value = propertyCodeValue;
+
+        hideElement(loadingState);
+        showElement(configSection);
+      } catch (err) {
+        hideElement(loadingState);
+        loadErrorBanner.textContent =
+          "Failed to load configuration: " + err.message;
+        showElement(loadErrorBanner);
+      }
+    }
+
+    async function saveConfig() {
+      hideElement(successBanner);
+      hideElement(saveErrorBanner);
+      saveBtn.disabled = true;
+      saveBtn.loading = true;
+
+      try {
+        const { data, errors } = await graphql(METAFIELDS_SET_MUTATION, {
+          metafields: [
+            {
+              namespace: NAMESPACE,
+              key: "organization_code",
+              type: "single_line_text_field",
+              value: orgCodeValue,
+              ownerId: shopId,
+            },
+            {
+              namespace: NAMESPACE,
+              key: "property_code",
+              type: "single_line_text_field",
+              value: propertyCodeValue,
+              ownerId: shopId,
+            },
+          ],
+        });
+
+        if (errors) {
+          throw new Error(errors.map((e) => e.message).join(", "));
+        }
+
+        const userErrors = data?.metafieldsSet?.userErrors ?? [];
+        if (userErrors.length > 0) {
+          saveErrorBanner.textContent = userErrors
+            .map((e) => e.message)
+            .join(", ");
+          showElement(saveErrorBanner);
+          return;
+        }
+
+        showElement(successBanner);
+        shopify.toast.show("Configuration saved");
+      } catch (err) {
+        saveErrorBanner.textContent = "Save failed: " + err.message;
+        showElement(saveErrorBanner);
+      } finally {
+        saveBtn.disabled = false;
+        saveBtn.loading = false;
+      }
+    }
+
+    saveBtn.addEventListener("click", saveConfig);
+    loadConfig();
+  </script>
+</body>
+</html>
